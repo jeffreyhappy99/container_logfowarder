@@ -28,6 +28,19 @@ func run(
 		config.ID,
 	)
 
+	outputPath := os.Getenv("LOGREADER_OUTPUT_PATH")
+	if outputPath == "" {
+		outputPath = "/tmp/logreader-output.log"
+	}
+
+	output, err := os.OpenFile(outputPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
+	if err != nil {
+		return fmt.Errorf("open output log: %w", err)
+	}
+	defer output.Close()
+
+	var outputMu sync.Mutex
+	queue := NewLogQueue(1000)
 	var wg sync.WaitGroup
 	wg.Add(2)
 
@@ -36,6 +49,9 @@ func run(
 		config.Stdout,
 		config.ID,
 		"stdout",
+		output,
+		&outputMu,
+		queue,
 	)
 
 	go readStream(
@@ -43,6 +59,9 @@ func run(
 		config.Stderr,
 		config.ID,
 		"stderr",
+		output,
+		&outputMu,
+		queue,
 	)
 
 	// binary-v2 必須通知 containerd：
@@ -60,6 +79,9 @@ func readStream(
 	reader io.Reader,
 	containerID string,
 	stream string,
+	output io.Writer,
+	outputMu *sync.Mutex,
+	queue *LogQueue,
 ) {
 	defer wg.Done()
 
@@ -72,15 +94,27 @@ func readStream(
 
 	for scanner.Scan() {
 		entry := NewLogEntry(scanner.Text())
+		queueErr := queue.Enqueue(entry)
+		queued := queueErr == nil
 
-		// 這裡就是你取得的 container log
-		fmt.Printf(
-			"time=%s level=%s message=%s raw=%q\n",
+		outputMu.Lock()
+		fmt.Fprintf(
+			output,
+			"queued=%t queue_len=%d queue_capacity=%d queue_usage=%.2f stream=%s time=%s level=%s message=%s raw=%q\n",
+			queued,
+			queue.Len(),
+			queue.Capacity(),
+			queue.Usage(),
+			stream,
 			entry.Timestamp.Format(time.RFC3339),
 			entry.Level,
 			entry.Message,
 			entry.Raw,
 		)
+		if queueErr != nil {
+			fmt.Fprintf(output, "queue_error=%q raw=%q\n", queueErr.Error(), entry.Raw)
+		}
+		outputMu.Unlock()
 
 		// 後續可以改成：
 		// strategyEngine.Process(LogEntry{...})
