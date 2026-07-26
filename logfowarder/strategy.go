@@ -200,7 +200,7 @@ func (e *StrategyEngine) activeStrategies() []StrategyName {
 }
 
 func (e *StrategyEngine) isDuplicate(entry LogEntry, now time.Time) bool {
-	key := entry.Raw
+	key := entry.Message
 	seenAt, ok := e.seenLogs[key]
 	if !ok {
 		return false
