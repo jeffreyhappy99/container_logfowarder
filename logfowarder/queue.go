@@ -65,9 +65,15 @@ func (q *LogQueue) Capacity() int {
 	return q.capacity
 }
 
-func (q *LogQueue) Usage() float64 {
+func (q *LogQueue) Stats() (int, int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	return float64(len(q.entries)) / float64(q.capacity)
+	return len(q.entries), q.capacity
+}
+
+func (q *LogQueue) Usage() float64 {
+	length, capacity := q.Stats()
+
+	return float64(length) / float64(capacity)
 }

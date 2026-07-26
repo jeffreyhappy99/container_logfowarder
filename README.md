@@ -80,3 +80,54 @@ ctr run --rm \
   log-emitter:local \
   log-emitter-test
 ```
+
+## Strategy policy
+
+`strategy.go` 支援五種策略：
+
+- `accept_all`：全部接收。
+- `deduplicate`：完全相同的 raw log 不進 queue。
+- `drop_by_level`：依照 log level 丟棄，預設丟 `debug` 和 `info`。
+- `semantic_duplicate`：用 cosine similarity 判斷語意相似後丟棄。現在先用 token vector，之後可以替換成 sentence embedding。
+- `ttl`：判斷 log timestamp 是否超過 TTL，太舊就不進 queue。
+
+沒有設定 policy JSON 時，預設策略是：
+
+- queue usage `< 50%`：`accept_all`
+- queue usage `50% - 70%`：`deduplicate`
+- queue usage `>= 70%`：`drop_by_level`、`ttl`、`semantic_duplicate`
+
+如果 policy server 有給 JSON，可以用 `LOGREADER_POLICY_PATH` 指定：
+
+```bash
+LOGREADER_POLICY_PATH=/absolute/path/to/policy.json ./bin/logreader
+```
+
+範例可以看 [policy.example.json](logfowarder/policy.example.json)：
+
+```json
+{
+  "ranges": [
+    {
+      "min_usage": 0,
+      "max_usage": 0.6,
+      "strategies": ["accept_all"]
+    },
+    {
+      "min_usage": 0.6,
+      "max_usage": 0.8,
+      "strategies": ["deduplicate"]
+    },
+    {
+      "min_usage": 0.8,
+      "max_usage": 1.1,
+      "strategies": ["drop_by_level", "ttl", "semantic_duplicate"]
+    }
+  ],
+  "drop_levels": ["debug", "info"],
+  "ttl": "5m",
+  "duplicate_window": "10m",
+  "semantic_similarity_threshold": 0.92,
+  "semantic_history_size": 100
+}
+```

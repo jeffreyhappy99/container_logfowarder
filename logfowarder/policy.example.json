@@ -1,0 +1,24 @@
+{
+  "ranges": [
+    {
+      "min_usage": 0,
+      "max_usage": 0.5,
+      "strategies": ["accept_all"]
+    },
+    {
+      "min_usage": 0.5,
+      "max_usage": 0.7,
+      "strategies": ["deduplicate"]
+    },
+    {
+      "min_usage": 0.7,
+      "max_usage": 1.1,
+      "strategies": ["drop_by_level", "ttl", "semantic_duplicate"]
+    }
+  ],
+  "drop_levels": ["debug", "info"],
+  "ttl": "5m",
+  "duplicate_window": "10m",
+  "semantic_similarity_threshold": 0.92,
+  "semantic_history_size": 100
+}

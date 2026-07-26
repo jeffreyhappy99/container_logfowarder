@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,6 +42,12 @@ func run(
 
 	var outputMu sync.Mutex
 	queue := NewLogQueue(1000)
+	monitor := NewQueueMonitor(queue)
+	strategyEngine, err := newStrategyEngineFromEnv()
+	if err != nil {
+		return err
+	}
+
 	var wg sync.WaitGroup
 	wg.Add(2)
 
@@ -52,6 +59,8 @@ func run(
 		output,
 		&outputMu,
 		queue,
+		monitor,
+		strategyEngine,
 	)
 
 	go readStream(
@@ -62,6 +71,8 @@ func run(
 		output,
 		&outputMu,
 		queue,
+		monitor,
+		strategyEngine,
 	)
 
 	// binary-v2 必須通知 containerd：
@@ -82,6 +93,8 @@ func readStream(
 	output io.Writer,
 	outputMu *sync.Mutex,
 	queue *LogQueue,
+	monitor *QueueMonitor,
+	strategyEngine *StrategyEngine,
 ) {
 	defer wg.Done()
 
@@ -94,17 +107,31 @@ func readStream(
 
 	for scanner.Scan() {
 		entry := NewLogEntry(scanner.Text())
-		queueErr := queue.Enqueue(entry)
-		queued := queueErr == nil
+
+		metrics := monitor.Snapshot()
+		strategyEngine.HandleQueueMetrics(metrics)
+		decision := strategyEngine.Evaluate(entry)
+
+		var queueErr error
+		queued := false
+		if decision.Accept {
+			queueErr = queue.Enqueue(entry)
+			queued = queueErr == nil
+		}
+
+		metrics = monitor.Snapshot()
 
 		outputMu.Lock()
 		fmt.Fprintf(
 			output,
-			"queued=%t queue_len=%d queue_capacity=%d queue_usage=%.2f stream=%s time=%s level=%s message=%s raw=%q\n",
+			"accepted=%t queued=%t reasons=%q strategies=%q queue_len=%d queue_capacity=%d queue_usage=%.2f stream=%s time=%s level=%s message=%s raw=%q\n",
+			decision.Accept,
 			queued,
-			queue.Len(),
-			queue.Capacity(),
-			queue.Usage(),
+			strings.Join(decision.Reasons, ","),
+			strategyNames(decision.Strategy),
+			metrics.Length,
+			metrics.Capacity,
+			metrics.Usage,
 			stream,
 			entry.Timestamp.Format(time.RFC3339),
 			entry.Level,
@@ -130,4 +157,27 @@ func readStream(
 			err,
 		)
 	}
+}
+
+func newStrategyEngineFromEnv() (*StrategyEngine, error) {
+	policyPath := os.Getenv("LOGREADER_POLICY_PATH")
+	if policyPath == "" {
+		return NewDefaultStrategyEngine(), nil
+	}
+
+	policy, err := LoadStrategyPolicy(policyPath)
+	if err != nil {
+		return nil, err
+	}
+
+	return NewStrategyEngine(policy), nil
+}
+
+func strategyNames(strategies []StrategyName) string {
+	names := make([]string, 0, len(strategies))
+	for _, strategy := range strategies {
+		names = append(names, string(strategy))
+	}
+
+	return strings.Join(names, ",")
 }
