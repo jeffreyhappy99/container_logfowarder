@@ -12,7 +12,7 @@
     },
     {
       "min_usage": 0.7,
-      "max_usage": 1.1,
+      "max_usage": 1.0,
       "strategies": ["drop_by_level", "ttl", "semantic_duplicate"]
     }
   ],
