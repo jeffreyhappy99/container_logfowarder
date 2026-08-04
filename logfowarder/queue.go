@@ -51,6 +51,35 @@ func (q *LogQueue) Dequeue() (LogEntry, bool) {
 	return entry, true
 }
 
+// Peek returns the oldest entry without removing it. A sender can therefore
+// keep an entry in the queue until the receiver has acknowledged it.
+func (q *LogQueue) Peek() (LogEntry, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if len(q.entries) == 0 {
+		return LogEntry{}, false
+	}
+
+	return q.entries[0], true
+}
+
+// Acknowledge removes expected only when it is still the oldest entry.
+// It returns false if another consumer changed the front of the queue.
+func (q *LogQueue) Acknowledge(expected LogEntry) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if len(q.entries) == 0 || q.entries[0] != expected {
+		return false
+	}
+
+	copy(q.entries, q.entries[1:])
+	q.entries[len(q.entries)-1] = LogEntry{}
+	q.entries = q.entries[:len(q.entries)-1]
+	return true
+}
+
 func (q *LogQueue) Len() int {
 	q.mu.Lock()
 	defer q.mu.Unlock()

@@ -48,6 +48,24 @@ func run(
 		return err
 	}
 
+	senderConfig, senderEnabled, err := SenderConfigFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
+	var senderCancel context.CancelFunc
+	var senderDone chan error
+	if senderEnabled {
+		sender, err := NewSender(queue, senderConfig)
+		if err != nil {
+			return err
+		}
+		senderCtx, cancel := context.WithCancel(ctx)
+		senderCancel = cancel
+		defer senderCancel()
+		senderDone = make(chan error, 1)
+		go func() { senderDone <- sender.Run(senderCtx) }()
+	}
+
 	var wg sync.WaitGroup
 	wg.Add(2)
 
@@ -82,6 +100,39 @@ func run(
 	}
 
 	wg.Wait()
+	if senderEnabled {
+		// Give already accepted logs a bounded opportunity to leave the queue.
+		// If the receiver is unavailable, they remain queued until shutdown.
+		deadline := time.NewTimer(5 * time.Second)
+		poll := time.NewTicker(10 * time.Millisecond)
+		for queue.Len() > 0 {
+			select {
+			case senderErr := <-senderDone:
+				poll.Stop()
+				deadline.Stop()
+				senderCancel()
+				return senderErr
+			case <-ctx.Done():
+				poll.Stop()
+				deadline.Stop()
+				senderCancel()
+				<-senderDone
+				return ctx.Err()
+			case <-deadline.C:
+				poll.Stop()
+				senderCancel()
+				<-senderDone
+				return fmt.Errorf("sender drain timeout with %d queued logs", queue.Len())
+			case <-poll.C:
+			}
+		}
+		poll.Stop()
+		deadline.Stop()
+		senderCancel()
+		if senderErr := <-senderDone; senderErr != nil {
+			return senderErr
+		}
+	}
 	return nil
 }
 

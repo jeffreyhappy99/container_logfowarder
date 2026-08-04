@@ -247,7 +247,8 @@ func (e *StrategyEngine) isSemanticDuplicate(entry LogEntry, now time.Time) bool
 }
 
 func (e *StrategyEngine) remember(entry LogEntry, now time.Time) {
-	e.seenLogs[entry.Raw] = now
+	// isDuplicate uses the parsed message as its key, so store the same key.
+	e.seenLogs[entry.Message] = now
 
 	historySize := e.policy.SemanticHistorySize
 	if historySize <= 0 {

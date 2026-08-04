@@ -131,3 +131,24 @@ LOGREADER_POLICY_PATH=/absolute/path/to/policy.json ./bin/logreader
   "semantic_history_size": 100
 }
 ```
+
+## Sender（TCP socket）
+
+設定 receiver address 後，sender 會依 FIFO 從 queue 送出 log。每筆原始 log
+以換行字元 `\n` 分隔，並透過同一條 TCP 長連線依序送出。連線或寫入失敗會以
+exponential backoff 重新連線並重試。
+
+```bash
+LOG_SENDER_ADDRESS=receiver.example.com:9000 \
+LOG_SENDER_RATE=250 \
+./bin/logreader
+```
+
+- `LOG_SENDER_ADDRESS`：receiver 的 `host:port`；未設定時 sender 不啟用。
+- `LOG_SENDER_RATE`：每秒最多傳送筆數，預設為 `250`。
+
+socket stream 範例：
+
+```text
+[Sun Dec 04 04:51:18 2005] [error] connection failed
+```
