@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,6 +27,7 @@ type Sender struct {
 	config      SenderConfig
 	dialContext dialContextFunc
 	conn        net.Conn
+	rate        atomic.Int64
 }
 
 func NewSender(queue *LogQueue, config SenderConfig) (*Sender, error) {
@@ -58,12 +59,13 @@ func NewSender(queue *LogQueue, config SenderConfig) (*Sender, error) {
 		config.IdleInterval = 20 * time.Millisecond
 	}
 
-	dialer := &net.Dialer{Timeout: config.DialTimeout, KeepAlive: 30 * time.Second}
-	return &Sender{
+	sender := &Sender{
 		queue:       queue,
 		config:      config,
-		dialContext: dialer.DialContext,
-	}, nil
+		dialContext: (&net.Dialer{Timeout: config.DialTimeout, KeepAlive: 30 * time.Second}).DialContext,
+	}
+	sender.UpdateRate(config.RatePerSecond)
+	return sender, nil
 }
 
 // Run sends queue entries in FIFO order over one persistent TCP connection.
@@ -71,13 +73,6 @@ func NewSender(queue *LogQueue, config SenderConfig) (*Sender, error) {
 // socket write. A failed write keeps the entry and reconnects before retrying.
 func (s *Sender) Run(ctx context.Context) error {
 	defer s.closeConnection()
-
-	interval := time.Second / time.Duration(s.config.RatePerSecond)
-	if interval <= 0 {
-		interval = time.Nanosecond
-	}
-	rate := time.NewTicker(interval)
-	defer rate.Stop()
 
 	retryDelay := s.config.RetryInitial
 	for {
@@ -89,10 +84,8 @@ func (s *Sender) Run(ctx context.Context) error {
 			continue
 		}
 
-		select {
-		case <-ctx.Done():
+		if err := waitFor(ctx, s.rateInterval()); err != nil {
 			return nil
-		case <-rate.C:
 		}
 
 		if err := s.Send(ctx, entry); err != nil {
@@ -140,27 +133,33 @@ func (s *Sender) Send(ctx context.Context, entry LogEntry) error {
 	return nil
 }
 
+func (s *Sender) UpdateRate(rate int) {
+	if rate > 0 {
+		s.rate.Store(int64(rate))
+	}
+}
+
+func (s *Sender) RatePerSecond() int {
+	rate := s.rate.Load()
+	if rate <= 0 {
+		return 1
+	}
+	return int(rate)
+}
+
+func (s *Sender) rateInterval() time.Duration {
+	interval := time.Second / time.Duration(s.RatePerSecond())
+	if interval <= 0 {
+		return time.Nanosecond
+	}
+	return interval
+}
+
 func (s *Sender) closeConnection() {
 	if s.conn != nil {
 		_ = s.conn.Close()
 		s.conn = nil
 	}
-}
-
-func SenderConfigFromEnv(getenv func(string) string) (SenderConfig, bool, error) {
-	config := SenderConfig{Address: getenv("LOG_SENDER_ADDRESS")}
-	if config.Address == "" {
-		return config, false, nil
-	}
-
-	if value := getenv("LOG_SENDER_RATE"); value != "" {
-		rate, err := strconv.Atoi(value)
-		if err != nil || rate <= 0 {
-			return config, false, fmt.Errorf("LOG_SENDER_RATE must be a positive integer, got %q", value)
-		}
-		config.RatePerSecond = rate
-	}
-	return config, true, nil
 }
 
 func waitFor(ctx context.Context, duration time.Duration) error {

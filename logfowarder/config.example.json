@@ -1,0 +1,34 @@
+{
+  "sender": {
+    "address": "receiver.example.com:9000",
+    "rate_per_second": 250
+  },
+  "policy": {
+    "ranges": [
+      {
+        "min_usage": 0,
+        "max_usage": 0.6,
+        "strategies": ["accept_all"]
+      },
+      {
+        "min_usage": 0.6,
+        "max_usage": 0.8,
+        "strategies": ["deduplicate"]
+      },
+      {
+        "min_usage": 0.8,
+        "max_usage": 1.1,
+        "strategies": ["drop_by_level", "ttl", "semantic_duplicate"]
+      }
+    ],
+    "drop_levels": ["debug", "info"],
+    "ttl": "5m",
+    "duplicate_window": "10m",
+    "semantic_similarity_threshold": 0.92,
+    "semantic_history_size": 100
+  },
+  "rate_api": {
+    "url": "http://client.example.com:8080/log-rate",
+    "poll_interval": "5s"
+  }
+}

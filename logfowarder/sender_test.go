@@ -95,14 +95,22 @@ func TestSenderReconnectsWithoutLosingEntry(t *testing.T) {
 	}
 }
 
-func TestSenderConfigFromEnv(t *testing.T) {
-	env := map[string]string{"LOG_SENDER_ADDRESS": "receiver.example:9000", "LOG_SENDER_RATE": "42"}
-	config, enabled, err := SenderConfigFromEnv(func(key string) string { return env[key] })
+func TestSenderUpdateRate(t *testing.T) {
+	sender, err := NewSender(NewLogQueue(1), SenderConfig{
+		Address: "receiver.test:9000", RatePerSecond: 10,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !enabled || config.Address != env["LOG_SENDER_ADDRESS"] || config.RatePerSecond != 42 {
-		t.Fatalf("config = %#v, enabled = %t", config, enabled)
+
+	sender.UpdateRate(25)
+	if got := sender.RatePerSecond(); got != 25 {
+		t.Fatalf("rate = %d, want 25", got)
+	}
+
+	sender.UpdateRate(0)
+	if got := sender.RatePerSecond(); got != 25 {
+		t.Fatalf("rate after invalid update = %d, want 25", got)
 	}
 }
 

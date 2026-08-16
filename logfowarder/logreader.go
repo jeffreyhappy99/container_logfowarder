@@ -43,27 +43,39 @@ func run(
 	var outputMu sync.Mutex
 	queue := NewLogQueue(1000)
 	monitor := NewQueueMonitor(queue)
-	strategyEngine, err := newStrategyEngineFromEnv()
+
+	appConfig, err := LoadAppConfig(DefaultConfigPath)
 	if err != nil {
 		return err
 	}
 
-	senderConfig, senderEnabled, err := SenderConfigFromEnv(os.Getenv)
+	strategyEngine := NewStrategyEngine(appConfig.Policy)
+	senderConfig := appConfig.SenderConfig()
+
+	var senderCancel context.CancelFunc
+	var senderDone chan error
+	var ratePollDone chan error
+	sender, err := NewSender(queue, senderConfig)
 	if err != nil {
 		return err
 	}
-	var senderCancel context.CancelFunc
-	var senderDone chan error
-	if senderEnabled {
-		sender, err := NewSender(queue, senderConfig)
-		if err != nil {
-			return err
-		}
-		senderCtx, cancel := context.WithCancel(ctx)
-		senderCancel = cancel
-		defer senderCancel()
-		senderDone = make(chan error, 1)
-		go func() { senderDone <- sender.Run(senderCtx) }()
+	senderCtx, cancel := context.WithCancel(ctx)
+	senderCancel = cancel
+	defer senderCancel()
+	senderDone = make(chan error, 1)
+	go func() { senderDone <- sender.Run(senderCtx) }()
+
+	if appConfig.RateAPI.URL != "" {
+		rateAPI := NewConfigAPIClient(appConfig.RateAPI.URL)
+		ratePollDone = make(chan error, 1)
+		go func() {
+			ratePollDone <- PollRateConfig(
+				senderCtx,
+				rateAPI,
+				appConfig.RateAPI.PollInterval.Duration,
+				sender.UpdateRate,
+			)
+		}()
 	}
 
 	var wg sync.WaitGroup
@@ -100,38 +112,56 @@ func run(
 	}
 
 	wg.Wait()
-	if senderEnabled {
-		// Give already accepted logs a bounded opportunity to leave the queue.
-		// If the receiver is unavailable, they remain queued until shutdown.
-		deadline := time.NewTimer(5 * time.Second)
-		poll := time.NewTicker(10 * time.Millisecond)
-		for queue.Len() > 0 {
-			select {
-			case senderErr := <-senderDone:
-				poll.Stop()
-				deadline.Stop()
-				senderCancel()
-				return senderErr
-			case <-ctx.Done():
-				poll.Stop()
-				deadline.Stop()
-				senderCancel()
-				<-senderDone
-				return ctx.Err()
-			case <-deadline.C:
-				poll.Stop()
-				senderCancel()
-				<-senderDone
-				return fmt.Errorf("sender drain timeout with %d queued logs", queue.Len())
-			case <-poll.C:
+	waitRatePoll := func() error {
+		if ratePollDone == nil {
+			return nil
+		}
+		return <-ratePollDone
+	}
+
+	// Give already accepted logs a bounded opportunity to leave the queue.
+	// If the receiver is unavailable, they remain queued until shutdown.
+	deadline := time.NewTimer(5 * time.Second)
+	poll := time.NewTicker(10 * time.Millisecond)
+	for queue.Len() > 0 {
+		select {
+		case senderErr := <-senderDone:
+			poll.Stop()
+			deadline.Stop()
+			senderCancel()
+			if rateErr := waitRatePoll(); rateErr != nil {
+				return rateErr
 			}
-		}
-		poll.Stop()
-		deadline.Stop()
-		senderCancel()
-		if senderErr := <-senderDone; senderErr != nil {
 			return senderErr
+		case <-ctx.Done():
+			poll.Stop()
+			deadline.Stop()
+			senderCancel()
+			<-senderDone
+			if rateErr := waitRatePoll(); rateErr != nil {
+				return rateErr
+			}
+			return ctx.Err()
+		case <-deadline.C:
+			poll.Stop()
+			senderCancel()
+			<-senderDone
+			if rateErr := waitRatePoll(); rateErr != nil {
+				return rateErr
+			}
+			return fmt.Errorf("sender drain timeout with %d queued logs", queue.Len())
+		case <-poll.C:
 		}
+	}
+	poll.Stop()
+	deadline.Stop()
+	senderCancel()
+	senderErr := <-senderDone
+	if rateErr := waitRatePoll(); rateErr != nil {
+		return rateErr
+	}
+	if senderErr != nil {
+		return senderErr
 	}
 	return nil
 }
@@ -208,20 +238,6 @@ func readStream(
 			err,
 		)
 	}
-}
-
-func newStrategyEngineFromEnv() (*StrategyEngine, error) {
-	policyPath := os.Getenv("LOGREADER_POLICY_PATH")
-	if policyPath == "" {
-		return NewDefaultStrategyEngine(), nil
-	}
-
-	policy, err := LoadStrategyPolicy(policyPath)
-	if err != nil {
-		return nil, err
-	}
-
-	return NewStrategyEngine(policy), nil
 }
 
 func strategyNames(strategies []StrategyName) string {
