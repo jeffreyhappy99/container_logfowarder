@@ -45,6 +45,28 @@ func TestSummarize(t *testing.T) {
 	}
 }
 
+func TestUpdateMetricsTreatsDissimilarAsPositiveClass(t *testing.T) {
+	tests := []struct {
+		name                 string
+		prediction, expected bool
+		want                 metricCounter
+	}{
+		{"TP", false, false, metricCounter{TP: 1}},
+		{"TN", true, true, metricCounter{TN: 1}},
+		{"FP", false, true, metricCounter{FP: 1}},
+		{"FN", true, false, metricCounter{FN: 1}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var counts metricCounter
+			updateMetrics(&counts, test.prediction, test.expected)
+			if counts != test.want {
+				t.Fatalf("counts = %+v, want %+v", counts, test.want)
+			}
+		})
+	}
+}
+
 func TestSummarizeLatencySeparatesColdStart(t *testing.T) {
 	result := summarizeLatency([]time.Duration{
 		500 * time.Millisecond,

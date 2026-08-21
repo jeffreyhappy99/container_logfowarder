@@ -224,12 +224,15 @@ func sparseCosine(a, b map[string]float64) float64 {
 }
 
 func updateMetrics(counter *metricCounter, prediction, expected bool) {
+	// "Dissimilar" is the positive class. prediction and expected use true to
+	// represent similar, so their values are inverted when mapping the matrix:
+	// TP = correctly predicted dissimilar; TN = correctly predicted similar.
 	switch {
-	case prediction && expected:
+	case !prediction && !expected:
 		counter.TP++
-	case prediction && !expected:
-		counter.FP++
 	case !prediction && expected:
+		counter.FP++
+	case prediction && !expected:
 		counter.FN++
 	default:
 		counter.TN++

@@ -56,6 +56,13 @@ printf '%s\n' \
 
 工具會用與原本 `strategy.go` 相同的 tokenization 與 cosine 算法計算 token 分數，再用同一組 pair 計算 Ollama 分數。最後一行的 `summary` 會列出兩者的 accuracy、precision、recall、F1，以及 `winner_by_f1`。
 
+評估時以「不相似」為正類，混淆矩陣定義如下：
+
+- TP：實際不相似，且正確判斷為不相似。
+- TN：實際相似，且正確判斷為相似。
+- FP：實際相似，但錯誤判斷為不相似。
+- FN：實際不相似，但錯誤判斷為相似。
+
 速度統計包含 `total_ms`、`average_ms`、P50、P95、P99 和 `pairs_per_second`。每個 pair 也包含 `token_elapsed_us` 與 `ollama_elapsed_ms`。Ollama 第一筆通常包含模型載入成本，因此獨立列為 `cold_start_ms`，其他欄位使用排除第一筆後的穩態資料。Ollama 時間包含兩段文字的 embedding HTTP 呼叫及 cosine 計算；token 時間包含切字、建立向量及 cosine 計算。
 
 門檻會明顯影響結果。公平的作法是先用一組 validation data 分別尋找兩種方法適合的門檻，再用另一組 test data 比較，不能只用幾個範例或強迫兩者使用相同門檻。
