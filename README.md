@@ -1,5 +1,168 @@
 # logfowarder
 
+讀取 containerd 容器的 stdout / stderr，依 queue 使用率套用過濾策略，
+再透過 TCP 傳給 Receiver。Receiver 提供 HTTP API，讓 Sender 動態調整傳送速率。
+
+## 第一次執行：在同一台 Linux 主機跑通流程
+
+以下使用 **`log-emitter:latest`**，Reader、Receiver、Docker 和 containerd
+都在同一台 Linux 主機執行。若使用 VM，以下指令也全部在該 VM 內執行。
+這段先驗證「容器輸出 → Reader → 策略 → Queue → Sender → Receiver」；
+完成後再看後面的策略與效能實驗設定。
+
+### 1. 確認環境並下載專案
+
+先安裝以下工具：
+
+| 工具 | 用途與需求 |
+| --- | --- |
+| Go | **1.26.3 以上**，依兩個 `go.mod` 的版本要求 |
+| containerd、ctr、runc | 使用 containerd 2.x、runtime v2；需要可用的 containerd daemon |
+| Docker | 建置測試 image，再匯入上述 containerd |
+| Git、curl、sudo | 下載專案、驗證 API，以及操作主機設定和 containerd |
+| Python 3 | 只有後面的檔案重播工具需要，基本驗證不需要 |
+
+以下以 systemd 管理的 rootful Docker／containerd 為例。先啟動服務並確認版本：
+
+```bash
+sudo systemctl start containerd docker
+go version
+sudo ctr version
+sudo docker version
+```
+
+`go version` 必須至少為 `go1.26.3`；`ctr version` 和 `docker version`
+都應能顯示 Server 資訊。需要能下載 Go module 和 `alpine:3.20` image。
+
+```bash
+git clone https://github.com/jeffreyhappy99/container_logfowarder.git
+cd container_logfowarder
+```
+
+除非另外註明，以下指令都從這個專案根目錄執行。
+
+### 2. 編譯 Reader 與 Receiver
+
+```bash
+mkdir -p bin
+(cd logfowarder && go build -o ../bin/logreader .)
+(cd logreceiver && go build -o ../bin/logreceiver .)
+```
+
+Reader 是由 containerd 啟動的 binary logger，必須在 containerd 所在的
+Linux 主機上可執行；第一次驗證請直接在同一台主機編譯。
+
+### 3. 建立 Reader 設定與測試輸入檔
+
+範例設定已指向本機 Receiver：TCP `127.0.0.1:9000`，
+rate API `http://127.0.0.1:8080/log-rate`。
+先建立設定，再啟動容器；Reader 找不到設定檔時會啟動失敗。
+
+```bash
+sudo mkdir -p /etc/logreader
+sudo cp -i logfowarder/config.example.json /etc/logreader/config.json
+mkdir -p /tmp/logreader-test
+touch /tmp/logreader-test/app.log
+```
+
+若提示設定檔已存在，請先確認內容再決定是否覆蓋；選擇保留既有設定時，
+請確認其中的 `sender.address` 和 `rate_api.url` 是上述本機位址。
+`touch` 會保留既有輸入，容器啟動時也會讀取檔案中原有的內容。
+
+### 4. 啟動 Receiver（終端 A）
+
+在專案根目錄執行，保持這個終端開啟，後續收到的原始 log 會印在這裡：
+
+```bash
+./bin/logreceiver -addr 127.0.0.1:9000 -rate-addr 127.0.0.1:8080
+```
+
+另開終端 B，進入專案根目錄，確認 API 已啟動：
+
+```bash
+curl --fail --show-error http://127.0.0.1:8080/log-rate
+```
+
+初始回應類似 `{"rate_per_second":250,"busy_ratio":0}`。
+若連不上，先查看終端 A 是否有錯誤，確認 Receiver 啟動成功再繼續。
+
+### 5. 建置並匯入測試 image（終端 B）
+
+```bash
+sudo docker build -t log-emitter:latest ./test-log-emitter
+sudo docker save log-emitter:latest | sudo ctr --namespace default images import -
+sudo ctr --namespace default images tag --local --force docker.io/library/log-emitter:latest log-emitter:latest
+sudo ctr --namespace default images ls
+```
+
+Docker image 匯入後會使用完整名稱 `docker.io/library/log-emitter:latest`；
+上面的 tag 指令另外建立 `log-emitter:latest`，供下一步直接使用。
+確認清單包含 `log-emitter:latest`。後續 `ctr` 指令都使用相同的 `default`
+namespace；只有 Docker build 成功，還不代表 containerd 已經有這個 image。
+
+### 6. 啟動測試容器（終端 B）
+
+在專案根目錄執行，透過 `pwd` 取得實際 binary 路徑：
+
+```bash
+LOGREADER_BIN="$(pwd)/bin/logreader"
+sudo ctr --namespace default run --rm \
+  --log-uri "binary-v2://$LOGREADER_BIN" \
+  --mount type=bind,src=/tmp/logreader-test/app.log,dst=/logs/app.log,options=rbind:ro \
+  log-emitter:latest \
+  log-emitter-test
+```
+
+這個指令會持續執行，保持終端 B 開啟。容器會追蹤掛載的 `app.log`，
+把內容寫到 stdout，並由 containerd 交給 Reader。
+Reader 在主機上執行，所以設定中的 `127.0.0.1` 指向主機上的 Receiver。
+
+### 7. 寫入 log 並確認結果（終端 C）
+
+另開終端 C，產生目前 UTC 時間的測試 log，避免用固定舊日期觸發 TTL：
+
+```bash
+printf '[%s] [error] hello from host log\n' \
+  "$(LC_ALL=C date -u '+%a %b %d %H:%M:%S %Y')" \
+  >> /tmp/logreader-test/app.log
+```
+
+等待幾秒後，**終端 A** 應收到以下格式的原始 log，時間以實際執行為準：
+
+```text
+[Wed Dec 23 13:00:00 2026] [error] hello from host log
+```
+
+Reader 的解析、策略決策和 queue 使用率寫在主機檔案中，可在終端 C 查看：
+
+```bash
+sudo tail -n 20 /tmp/logreader-output.log
+```
+
+測試訊息應有 `accepted=true`、`queued=true` 和 `message=hello from host log`。
+這代表 Reader 已接受並放入 queue；**終端 A 收到原始 log 才代表整條流程跑通**。
+執行超過一個 polling 間隔後，診斷檔也應出現 `sender_rate_applied`。
+診斷檔會在每次 Reader 啟動時清空，這個範例請一次只跑一個測試容器。
+
+### 停止與常見問題
+
+在終端 C 停止測試容器，終端 B 的 `ctr run --rm` 會結束並清理容器；
+接著在終端 A 按 Ctrl+C 停止 Receiver：
+
+```bash
+sudo ctr --namespace default tasks kill --signal SIGTERM log-emitter-test
+```
+
+| 狀況 | 檢查方式 |
+| --- | --- |
+| Go 版本錯誤 | 執行 `go version`，升級到 1.26.3 以上後重新編譯 |
+| image not found | 確認已匯入、建立 `log-emitter:latest` tag，且使用 `default` namespace |
+| Reader 啟動失敗 | 確認 binary 絕對路徑可執行，且 `/etc/logreader/config.json` 存在並可讀 |
+| `address already in use` | 9000 或 8080 已被占用；停止舊 Receiver，或同步修改 Receiver 與 Reader 設定 |
+| `curl` 無法連線 | 確認終端 A 的 Receiver 仍在執行，並查看其啟動錯誤 |
+| queue 有資料但 Receiver 沒收到 | 確認 `sender.address` 為 `127.0.0.1:9000`，且 Receiver 仍在執行 |
+| container ID 已存在 | 用 `sudo ctr --namespace default tasks ls` 檢查上一輪；先停止舊測試容器再重跑 |
+
 ## 架構圖與實際使用的檔案
 
 目前主程式的資料流是：
@@ -56,87 +219,6 @@ logreceiver/ratelimiter.go → HTTP rate API → logfowarder/api.go → sender.g
 `git rm --cached` 取消 Ollama 工具與 comparison result 的追蹤，再正常提交與推送；
 不必刪除 repository 或改寫歷史，本機檔案也會保留。
 
-## 用 containerd 驗證 logreader
-
-這個專案的 `logreader.go` 是 containerd runtime v2 binary logger。你可以用
-`test-log-emitter` 這個測試 image，把 host 上的 log 檔 mount 進 container，
-再讓 container 把 log 內容寫到 stdout，驗證 `logreader` 是否真的讀得到。
-
-重點流程：
-
-1. build `logreader`
-2. build 測試用 `log-emitter` image
-3. 用 `ctr run --log-uri binary-v2://...` 啟動 container
-4. 從 host append log，觀察 `logreader` 輸出
-
-### Build logreader
-
-```bash
-cd logfowarder
-go build -o ../bin/logreader .
-cd ..
-```
-
-注意：`--log-uri` 指到的 binary 是由 containerd daemon 啟動，所以路徑必須是
-containerd 所在環境看得到的絕對路徑。如果你的 containerd 跑在 Linux VM 裡，
-`bin/logreader` 也要放到那台 VM 裡，而且要 build 成 Linux binary。
-
-### Build 測試 image
-
-如果你有 nerdctl：
-
-```bash
-nerdctl build -t log-emitter:local ./test-log-emitter
-```
-
-如果是先用 Docker build，再匯入 containerd：
-
-```bash
-docker build -t log-emitter:local ./test-log-emitter
-docker save log-emitter:local | ctr images import -
-```
-
-### 用 containerd 跑測試 container
-
-先準備一個 host log 檔：
-
-```bash
-mkdir -p /tmp/logreader-test
-printf '[Sun Jul 19 12:00:00 2026] [info] first line\n' > /tmp/logreader-test/app.log
-```
-
-用 containerd 啟動 container，並把 stdout/stderr 交給 `logreader`：
-
-```bash
-ctr run --rm \
-  --log-uri binary-v2:///absolute/path/to/container_logfowarder/bin/logreader \
-  --mount type=bind,src=/tmp/logreader-test/app.log,dst=/logs/app.log,options=rbind:ro \
-  log-emitter:latest \
-  log-emitter-test
-```
-
-開另一個 terminal，在 host 追加 log：
-
-```bash
-printf '[Sun Jul 19 12:00:01 2026] [error] hello from host log\n' >> /tmp/logreader-test/app.log
-```
-
-如果有接成功，`logreader` 會印出類似：
-
-```text
-time=2026-07-19T12:00:01Z level=error message=hello from host log raw="[Sun Jul 19 12:00:01 2026] [error] hello from host log"
-```
-
-也可以 mount 整個 log 目錄：
-
-```bash
-ctr run --rm \
-  --log-uri binary-v2:///absolute/path/to/container_logfowarder/bin/logreader \
-  --mount type=bind,src=/tmp/logreader-test,dst=/logs,options=rbind:ro \
-  log-emitter:local \
-  log-emitter-test
-```
-
 ## Reader config
 
 reader 啟動時會讀取固定路徑的設定檔：
@@ -156,8 +238,9 @@ sudo cp logfowarder/config.example.json /etc/logreader/config.json
 sudo vim /etc/logreader/config.json
 ```
 
-至少要把 `sender.address` 改成實際 receiver 的 `host:port`。如果不需要動態
-rate API，可以把 `rate_api.url` 留空：
+範例預設為本機 Receiver；跨主機部署時，把 `sender.address` 和 `rate_api.url`
+都改成 Reader 主機可連到的 Receiver 位址，並確認 TCP／HTTP port 可連線。
+如果不需要動態 rate API，可以把 `rate_api.url` 留空：
 
 ```json
 "rate_api": {
@@ -166,20 +249,16 @@ rate API，可以把 `rate_api.url` 留空：
 }
 ```
 
-如果是用 container 執行，建議把主機上的設定檔掛進固定路徑：
-
-```bash
-docker run \
-  -v /path/to/config.json:/etc/logreader/config.json \
-  your-logreader-image
-```
+Reader 是由 containerd 在主機上啟動，設定檔必須放在該主機的固定路徑，
+不需要掛進 `log-emitter` 容器。修改設定後需重啟測試容器，才會建立新的
+Reader 並重新讀取設定；只有傳送速率會在執行中透過 API 更新。
 
 範例可以看 [config.example.json](logfowarder/config.example.json)：
 
 ```json
 {
   "sender": {
-    "address": "receiver.example.com:9000",
+    "address": "127.0.0.1:9000",
     "rate_per_second": 250
   },
   "policy": {
@@ -207,7 +286,7 @@ docker run \
     "semantic_history_size": 100
   },
   "rate_api": {
-    "url": "http://client.example.com:8080/log-rate",
+    "url": "http://127.0.0.1:8080/log-rate",
     "poll_interval": "5s"
   }
 }
@@ -277,7 +356,7 @@ go run . -addr :9000 -rate-addr :8080
   "rate_per_second": 250
 },
 "rate_api": {
-  "url": "http://127.0.0.1:8080",
+  "url": "http://127.0.0.1:8080/log-rate",
   "poll_interval": "5s"
 }
 ```

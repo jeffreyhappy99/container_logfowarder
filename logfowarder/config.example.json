@@ -1,6 +1,6 @@
 {
   "sender": {
-    "address": "receiver.example.com:9000",
+    "address": "127.0.0.1:9000",
     "rate_per_second": 250
   },
   "policy": {
@@ -28,7 +28,7 @@
     "semantic_history_size": 100
   },
   "rate_api": {
-    "url": "http://client.example.com:8080/log-rate",
+    "url": "http://127.0.0.1:8080/log-rate",
     "poll_interval": "5s"
   }
 }
