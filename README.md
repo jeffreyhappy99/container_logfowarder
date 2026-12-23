@@ -107,7 +107,7 @@ namespace；只有 Docker build 成功，還不代表 containerd 已經有這個
 ```bash
 LOGREADER_BIN="$(pwd)/bin/logreader"
 sudo ctr --namespace default run --rm \
-  --log-uri "binary-v2://$LOGREADER_BIN" \
+  --log-uri "binary://$LOGREADER_BIN" \
   --mount type=bind,src=/tmp/logreader-test/app.log,dst=/logs/app.log,options=rbind:ro \
   log-emitter:latest \
   log-emitter-test
