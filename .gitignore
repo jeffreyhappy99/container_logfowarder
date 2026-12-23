@@ -1,1 +1,20 @@
+# Build output and Python cache
 bin/
+__pycache__/
+*.py[cod]
+
+# Local experiment tools excluded from the GitHub project
+/k6test/
+/ollama-monitor/
+
+# Generated runtime logs and experiment measurements
+*.log
+*-input-stats.jsonl
+*-stats.jsonl
+*-completions.jsonl
+*-metrics.json
+*-metrics-*.json
+/logreceiver/7
+/logreceiver/e
+/comparison-result*.jsonl
+/ollama-result*.jsonl

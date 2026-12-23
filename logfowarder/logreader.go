@@ -73,7 +73,17 @@ func run(
 				senderCtx,
 				rateAPI,
 				appConfig.RateAPI.PollInterval.Duration,
-				sender.UpdateRate,
+				func(rate int) {
+					previousRate := sender.RatePerSecond()
+					sender.UpdateRate(rate)
+					currentRate := sender.RatePerSecond()
+					outputMu.Lock()
+					fmt.Fprintf(output,
+						"sender_rate_applied time=%s source=api requested_rate=%d previous_rate=%d current_rate=%d changed=%t\n",
+						time.Now().Format(time.RFC3339), rate, previousRate, currentRate, previousRate != currentRate,
+					)
+					outputMu.Unlock()
+				},
 			)
 		}()
 	}
