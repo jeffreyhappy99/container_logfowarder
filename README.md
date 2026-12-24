@@ -162,6 +162,8 @@ cat /path/to/your.log >> /tmp/logreader-test/app.log
 執行期間請持續追加到同一個 `app.log`，不要用另一個檔案替換它。
 如果來源含舊時間戳，queue 使用率升高、啟用 TTL 時可能被過濾；
 需要更新時間戳或控制輸入速率時，可使用後面的「控制 log 輸入速率（檔案重播）」。
+自己的來源檔也需留意下方「輸入 log 格式」的解析規則，避免實際等級或時間
+沒有被識別，影響策略判斷。
 
 ### 停止與常見問題
 
@@ -181,6 +183,31 @@ sudo ctr --namespace default tasks kill --signal SIGTERM log-emitter-test
 | 沒有應用程式 log | `touch` 不會產生內容；依第 7 步自行寫入訊息或追加來源檔 |
 | queue 有資料但 Receiver 沒收到 | 確認 `sender.address` 為 `127.0.0.1:9000`，且 Receiver 仍在執行 |
 | container ID 已存在 | 用 `sudo ctr --namespace default tasks ls` 檢查上一輪；先停止舊測試容器再重跑 |
+
+## 輸入 log 格式
+
+`app.log` 每行是一筆 log。Reader 會解析以下格式的時間、等級與訊息：
+
+```text
+[Wed Dec 23 13:00:00 2026] [error] database connection failed
+```
+
+時間格式為 `Mon Jan 02 15:04:05 2006`，使用英文星期與月份；沒有時區欄位，
+Reader 會解讀為 UTC。等級會轉為小寫並正規化，例如 `ERROR` 轉為 `error`、
+`warning` 轉為 `warn`；無法識別的等級會使用 `info`。
+
+**若整行結構或時間格式無法解析**，Reader 會保留整行作為 message，
+以讀取當下的時間及 `info` 等級交給策略引擎，不會只因解析失敗就直接丟棄。
+純文字、只有 `[error] 訊息` 的資料，以及一般 JSON log 都會走這個處理方式；
+目前不會自動擷取 JSON 的 `level`、`timestamp` 或 `message` 欄位。
+
+| 輸入情況 | 對策略的影響 |
+| --- | --- |
+| 格式與時間解析成功 | 等級過濾與 TTL 使用來源中的等級、UTC 時間 |
+| 結構或時間解析失敗 | 等級過濾使用 `info`，TTL 使用讀取當下的時間；來源即使寫著 ERROR，也可能被當成 `info` 過濾 |
+
+去重會使用解析後的 message。若該筆通過策略並成功入 queue，Sender 仍會
+傳送原始整行內容，解析用的欄位不會改寫原始 log。
 
 ## 架構圖與實際使用的檔案
 
@@ -329,6 +356,11 @@ Reader 並重新讀取設定；只有傳送速率會在執行中透過 API 更�
 - queue usage `< 50%`：`accept_all`
 - queue usage `50% - 70%`：`deduplicate`
 - queue usage `>= 70%`：`drop_by_level`、`ttl`、`semantic_duplicate`
+
+每段範圍以 `min_usage <= usage < max_usage` 判斷，`1.0` 代表 queue 使用率
+100%。最後一段的 `max_usage` 使用 `1.1`，讓 queue 恰好滿載時仍套用該段策略。
+若沒有任何範圍匹配，程式會回退為 `accept_all`；queue 已滿時，通過策略的
+log 仍可能因為無法入 queue 而出現 `queued=false`。
 
 ## Sender（TCP socket）
 
