@@ -19,7 +19,7 @@
 | Go | **1.26.3 以上**，依兩個 `go.mod` 的版本要求 |
 | containerd、ctr、runc | 使用 containerd 2.x、runtime v2；需要可用的 containerd daemon |
 | Docker | 建置測試 image，再匯入上述 containerd |
-| Git、curl、sudo | 下載專案、驗證 API，以及操作主機設定和 containerd |
+| Git、sudo | 下載專案，以及操作主機設定和 containerd |
 | Python 3 | 只有後面的檔案重播工具需要，基本驗證不需要 |
 
 以下以 systemd 管理的 rootful Docker／containerd 為例。先啟動服務並確認版本：
@@ -69,6 +69,12 @@ touch /tmp/logreader-test/app.log
 請確認其中的 `sender.address` 和 `rate_api.url` 是上述本機位址。
 `touch` 會保留既有輸入，容器啟動時也會讀取檔案中原有的內容。
 
+**`app.log` 的內容需要自己提供。** 上面的 `touch` 只會建立檔案，
+不會產生測試 log；`log-emitter` 只負責讀取檔案並轉送到 stdout。
+第一次執行可先保持空檔，等 Reader 與 Receiver 啟動後，依第 7 步寫入
+一筆示範訊息或追加自己的 log 檔。沒有寫入內容，就不會有應用程式 log 可轉送；
+容器啟動時印出的 `streaming mounted ...` 只是工具本身的提示訊息。
+
 ### 4. 啟動 Receiver（終端 A）
 
 在專案根目錄執行，保持這個終端開啟，後續收到的原始 log 會印在這裡：
@@ -77,16 +83,14 @@ touch /tmp/logreader-test/app.log
 ./bin/logreceiver -addr 127.0.0.1:9000 -rate-addr 127.0.0.1:8080
 ```
 
-另開終端 B，進入專案根目錄，確認 API 已啟動：
-
-```bash
-curl --fail --show-error http://127.0.0.1:8080/log-rate
-```
-
-初始回應類似 `{"rate_per_second":250,"busy_ratio":0}`。
-若連不上，先查看終端 A 是否有錯誤，確認 Receiver 啟動成功再繼續。
+Receiver binary 啟動後會等待 TCP log，並同時提供 rate API，
+由 Reader 自動 polling。沒有輸入 log 時，終端可能暫時沒有任何輸出。
+若程序直接結束，先查看終端 A 的錯誤訊息；保持 Receiver 執行，再進行下一步。
+最後以第 7 步的實際接收結果確認連線成功。
 
 ### 5. 建置並匯入測試 image（終端 B）
+
+另開終端 B，進入專案根目錄後執行：
 
 ```bash
 sudo docker build -t log-emitter:latest ./test-log-emitter
@@ -116,8 +120,10 @@ sudo ctr --namespace default run --rm \
 這個指令會持續執行，保持終端 B 開啟。容器會追蹤掛載的 `app.log`，
 把內容寫到 stdout，並由 containerd 交給 Reader。
 Reader 在主機上執行，所以設定中的 `127.0.0.1` 指向主機上的 Receiver。
+Reader binary 需要 containerd 傳入的 stdout／stderr 檔案描述符，
+因此使用上面的 `--log-uri` 啟動；Receiver 則直接執行第 4 步的 binary。
 
-### 7. 寫入 log 並確認結果（終端 C）
+### 7. 自行放入 log 並確認結果（終端 C）
 
 另開終端 C，產生目前 UTC 時間的測試 log，避免用固定舊日期觸發 TTL：
 
@@ -144,6 +150,19 @@ sudo tail -n 20 /tmp/logreader-output.log
 執行超過一個 polling 間隔後，診斷檔也應出現 `sender_rate_applied`。
 診斷檔會在每次 Reader 啟動時清空，這個範例請一次只跑一個測試容器。
 
+**使用自己的 log 檔：** 確認示範訊息成功後，把下方的 `/path/to/your.log`
+換成你實際準備的來源檔路徑，再將內容追加到 `app.log`：
+
+```bash
+cat /path/to/your.log >> /tmp/logreader-test/app.log
+```
+
+來源檔必須與 `app.log` 是不同檔案，每筆 log 以換行結尾。
+容器會自動讀取追加內容，不需要重新 build image。
+執行期間請持續追加到同一個 `app.log`，不要用另一個檔案替換它。
+如果來源含舊時間戳，queue 使用率升高、啟用 TTL 時可能被過濾；
+需要更新時間戳或控制輸入速率時，可使用後面的「控制 log 輸入速率（檔案重播）」。
+
 ### 停止與常見問題
 
 在終端 C 停止測試容器，終端 B 的 `ctr run --rm` 會結束並清理容器；
@@ -159,7 +178,7 @@ sudo ctr --namespace default tasks kill --signal SIGTERM log-emitter-test
 | image not found | 確認已匯入、建立 `log-emitter:latest` tag，且使用 `default` namespace |
 | Reader 啟動失敗 | 確認 binary 絕對路徑可執行，且 `/etc/logreader/config.json` 存在並可讀 |
 | `address already in use` | 9000 或 8080 已被占用；停止舊 Receiver，或同步修改 Receiver 與 Reader 設定 |
-| `curl` 無法連線 | 確認終端 A 的 Receiver 仍在執行，並查看其啟動錯誤 |
+| 沒有應用程式 log | `touch` 不會產生內容；依第 7 步自行寫入訊息或追加來源檔 |
 | queue 有資料但 Receiver 沒收到 | 確認 `sender.address` 為 `127.0.0.1:9000`，且 Receiver 仍在執行 |
 | container ID 已存在 | 用 `sudo ctr --namespace default tasks ls` 檢查上一輪；先停止舊測試容器再重跑 |
 
